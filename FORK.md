@@ -155,6 +155,38 @@ this fork sending media with a caption should do the same.
 
 Agent and contributor notes for this repository: commands, the Node/browser split and the `$1` rule.
 
+### 8. Logged-out sessions time out in `inject()` (ports upstream `38eb45b`, wwebjs#201990)
+
+**Symptom.** `client.initialize()` rejects after 30 s with no `qr` event:
+
+```
+TimeoutError: Waiting failed: 30000ms exceeded
+    at CdpPage.waitForFunction (…/puppeteer/api/Page.js)
+    at Client.inject (…/whatsapp-web.js/src/Client.js:139)
+    at async Client.initialize (…/whatsapp-web.js/src/Client.js:537)
+```
+
+Only clients whose session has to be paired (again) are hit; a client that restores a live session comes up
+as before (wwebjs#201988). Raising `authTimeoutMs` does not help.
+
+**Cause.** Since WhatsApp Web 2.3000.1055852612 a logged-out session is redirected to `/login/`, where
+`window.require('WAWebSocketModel')` is `null`. `inject()` waits for `Socket.state` to leave
+`OPENING`/`UNLAUNCHED`/`PAIRING`, so it read `undefined` until the timeout.
+
+**Fix.** Upstream's `38eb45b`: the socket state is read from `WAWebBackendEventBus.BackendEventBus.socketState`,
+the auth-state listeners in `inject()` use the event bus (`set_socket_state`, `open_socket_stream`) on the
+`/login/` route and `WAWebSocketModel` elsewhere, and `logout()` / `resetState()` / `requestPairingCode()`
+call the event bus. The fork differs in three places, because upstream only works on builds that have
+`WAWebBackendEventBus` and a `require` that throws inside a `waitForFunction` predicate rejects it at once:
+
+- the auth wait in `inject()` resolves each module in its own `try` and falls back to
+  `WAWebSocketModel.Socket.state`, so it keeps polling while modules load;
+- `getState()` does the same and keeps returning `null` instead of throwing (§2);
+- `logout()` uses `BackendEventBus.triggerLogout()` when it exists and `Socket.logout()` otherwise, keeping
+  the §2 guard. Its `logout()` and `getState()` hunks did not apply to the fork as they were.
+
+When upstream drops `WAWebSocketModel` for good, these fallbacks can go.
+
 ## Behaviour that differs from upstream
 
 Most of the fork is invisible to callers. These differences are visible:
